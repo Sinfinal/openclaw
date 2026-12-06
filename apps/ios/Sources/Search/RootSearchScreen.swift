@@ -11,7 +11,6 @@ struct RootSearchScreen: View {
 
     @State private var model = RootSearchModel()
     @State private var tab: RootSearchTab = .all
-    @State private var sessionKeys: [String]?
     @State private var pageIDs: [String] = []
     @FocusState private var isFieldFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -60,13 +59,14 @@ struct RootSearchScreen: View {
             let seen = Set(self.pageIDs)
             self.pageIDs += ranked.filter { !seen.contains($0) }.prefix(max(0, ranked.count - seen.count))
         }
-        .onChange(of: self.sidebarModel.sessions.isEmpty) { _, empty in
-            if !empty, self.sessionKeys == nil { self.captureSessionOrder() }
+        .onChange(of: self.sidebarModel.sessions) {
+            self.captureSessionOrder(keeping: self.model.sessionKeys)
+        }
+        .onChange(of: results.allSections) { _, sections in
+            if self.tab != .all, !sections.contains(self.tab) { self.tab = .all }
         }
         .task(id: self.model.serverSearchID) {
-            await self.model.runServerSearch(appModel: self.appModel) {
-                Set(self.results.sessions.map(\.key))
-            }
+            await self.model.runServerSearch(appModel: self.appModel)
         }
         .task(id: self.appModel.operatorAuthorityGeneration) {
             await self.model.loadCatalog(appModel: self.appModel)
@@ -122,9 +122,9 @@ struct RootSearchScreen: View {
         return Results(
             pages: self.pageIDs.compactMap { pages[$0] },
             liveSessionsByKey: sessions,
-            sessions: (self.sessionKeys ?? []).compactMap { sessions[$0] },
+            sessions: self.model.sessionKeys.compactMap { sessions[$0] },
             archived: self.model.archived.filter { sessions[$0.key]?.isArchived != false },
-            messages: self.model.messages,
+            messages: Array(self.model.messages.prefix(RootSearchRanking.messageLimit)),
             sessionsLoading: self.sidebarModel.isRefreshing && self.sidebarModel.sessions.isEmpty,
             messagePhase: self.model.messagePhase)
     }
@@ -141,16 +141,19 @@ struct RootSearchScreen: View {
         Dictionary(self.sidebarModel.sessions.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
-    /// Capture the identities selected by the ranking limit, not a copy of the row content.
-    /// A later roster can rename a match, but cannot move it or evict it from the top ten.
-    private func captureSessionOrder() {
-        guard !self.sidebarModel.sessions.isEmpty else {
-            self.sessionKeys = nil
+    /// Keep visible title matches in place while a refreshed roster fills the remaining slots.
+    private func captureSessionOrder(keeping keys: [String] = []) {
+        let query = self.model.normalizedQuery
+        guard !query.isEmpty else {
+            if keys.isEmpty { self.model.sessionKeys = self.recentSessions.map(\.key) }
             return
         }
-        let rows = self.model.normalizedQuery.isEmpty ? self.recentSessions :
-            RootSearchRanking.sessions(self.searchableSessions, query: self.model.normalizedQuery)
-        self.sessionKeys = rows.map(\.key)
+        let sessions = self.searchableSessions
+        let retained = keys.isEmpty ? [] : keys.filter(Set(sessions.map(\.key)).contains)
+        let slots = RootSearchRanking.sessionLimit - retained.count
+        guard slots > 0 else { return }
+        let matches = RootSearchRanking.sessions(sessions, query: query)
+        self.model.sessionKeys = retained + matches.lazy.map(\.key).filter { !retained.contains($0) }.prefix(slots)
     }
 
     private var searchableSessions: [OpenClawChatSessionEntry] {
@@ -239,7 +242,7 @@ struct RootSearchScreen: View {
         let query = self.model.normalizedQuery
         if query.isEmpty {
             let sessions = self.sessionsByKey
-            let recent = (self.sessionKeys ?? []).compactMap { sessions[$0] }
+            let recent = self.model.sessionKeys.compactMap { sessions[$0] }
             if !recent.isEmpty {
                 Text(String(localized: "Recent"))
                     .font(OpenClawType.headlineBold)
