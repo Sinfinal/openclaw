@@ -52,6 +52,7 @@ export type {
 } from "./sqlite-database-admission-record.js";
 export { resolveSqliteDatabaseFilePath } from "./sqlite-database-admission-descriptor.js";
 export { beginSqliteDatabaseAdmissionOperation } from "./sqlite-native-admission.js";
+export { readSqliteCleanCloseFullVerification } from "./sqlite-database-admission-seal.js";
 
 export {
   captureSqliteDatabaseAdmissions,

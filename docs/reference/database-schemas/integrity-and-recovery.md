@@ -386,7 +386,14 @@ requirements remain unchanged. Standalone Doctor's version prelude revokes prior
 before checking the live source, then preserves that receipt through its
 committed version and additive schema phases. Only a full source verification
 supplies full-verification facts; a quick migration leaves full verification
-owed. Ordinary post-migration opens use bounded admission and leave the scan to
+owed. One exception: an agent database version step whose source still has a valid
+clean-close seal (checksum, file metadata, empty journals, at most seven days old)
+with a full verification keeps that seal's verification time after it commits. The
+seal proves the untouched pages passed that check, and the step checks the
+relations it changes. The next clean close then writes a current-schema seal with
+the original time, so the post-update restart does not rescan the whole file.
+A source without such a seal, for example after a crash, keeps the obligation.
+Ordinary post-migration opens use bounded admission and leave the scan to
 Gateway background verification. Updater backups verify private
 images and do not supply a live full source receipt; inline quick migrations also
 retain that verification obligation.
@@ -430,9 +437,10 @@ migration through the whole-database quick check, except in an agent database
 version step: it reads only the schema catalog and the tables the step declares,
 and corruption there refuses the step. Damage confined to an untouched agent table
 does not hold a large store offline for a whole-file scan; a quick result never
-publishes full-verification facts, so the next Gateway start runs the whole-database
-check in the background. Recorded corruption still requires full verification
-before its quarantine is cleared. See
+publishes full-verification facts, so unless the source's clean-close seal carries
+its full verification across the step (see above), the next Gateway start runs the
+whole-database check in the background. Recorded corruption still requires full
+verification before its quarantine is cleared. See
 [migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
 
 Within the same exclusive Doctor maintenance operation, a recovery-free raw

@@ -1484,9 +1484,12 @@ SQLite upgrades default to a whole-database `quick_check`, a full
 existing foreign-key checks. This avoids checking every unrelated index against
 its table during a routine upgrade. An agent database version step checks only the
 schema catalog and the tables it declares, so upgrade downtime does not grow with
-unrelated agent history; the next Gateway start checks the whole database in the
-background. Other structural corruption and corruption in the migration's affected
-tables still refuse the migration; quarantine and rollback behavior are unchanged.
+unrelated agent history. If the source closed cleanly with a full-verification
+seal, the step keeps that verification time, so the next clean close writes a new
+seal and restarts after the update do not rescan the file. Otherwise the next
+Gateway start checks the whole database in the background. Other structural
+corruption and corruption in the migration's affected tables still refuse the
+migration; quarantine and rollback behavior are unchanged.
 Historical upgrades use the same default even when recovery requires a full-file
 backup. Automatic original-state captures and disposable update rehearsals also
 honor the requested check, including same-version Doctor repairs. Automatic rollback

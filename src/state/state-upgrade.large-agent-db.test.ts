@@ -8,7 +8,15 @@ import { bindFreshClientCredentialStore } from "../infra/client-credential-migra
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
 import { sha256File } from "../infra/crypto-digest.js";
 import { acquireGatewayLock, type GatewayLockHandle } from "../infra/gateway-lock.js";
-import { readSqliteCleanCloseSeal } from "../infra/sqlite-clean-close-seal.js";
+import {
+  readSqliteCleanCloseSeal,
+  writeSqliteCleanCloseSeal,
+} from "../infra/sqlite-clean-close-seal.js";
+import {
+  readSqliteDatabaseCleanCloseRefusal,
+  readSqliteDatabaseIntegrityVerification,
+  retireSqliteDatabaseAdmissionForPath,
+} from "../infra/sqlite-database-admission.js";
 import { quoteSqliteIdentifier } from "../infra/sqlite-schema-sql.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import {
@@ -19,7 +27,12 @@ import { throwIfDoctorStateMigrationRefused } from "../infra/state-migrations.me
 import { detectSharedAuthStoreMigration } from "../infra/state-migrations.shared-auth-store.js";
 import { prepareLegacySessionSurfaces } from "../plugins/legacy-session-surfaces.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
+import {
+  closeOpenClawAgentDatabasesForTest,
+  openOpenClawAgentDatabase,
+} from "./openclaw-agent-db.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
+import { sqliteDatabaseSealSchemaFor } from "./openclaw-database-seal-schema.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -243,4 +256,65 @@ describe("startup canonical ownership", () => {
       expect(readRegistry()).toEqual(registrations);
     });
   });
+
+  it.each(["sealed", "unsealed"] as const)(
+    "carries only a sealed source's full verification across an in-place agent version step (%s)",
+    async (source) => {
+      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-upgrade-seal-"));
+      dirs.push(stateDir);
+      const env = {
+        OPENCLAW_STATE_DIR: stateDir,
+        OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
+      };
+      fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, "{}");
+      const options = { agentId: "main", env };
+      const agentPath = openOpenClawAgentDatabase(options).path;
+      closeOpenClawAgentDatabasesForTest();
+      const seal = readSqliteCleanCloseSeal(agentPath, fs.statSync(agentPath, { bigint: true }))!;
+      await closeOpenClawStateDatabaseAsync();
+      retireSqliteDatabaseAdmissionForPath(agentPath);
+      {
+        // Model the prior release's file: one version behind, closed with its own seal.
+        using agent = new DatabaseSync(agentPath);
+        agent.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
+          UPDATE schema_meta SET schema_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
+          PRAGMA wal_checkpoint(TRUNCATE);`);
+      }
+      if (source === "sealed") {
+        const identity = { ...sqliteDatabaseSealSchemaFor("agent")!.identity, schema: "prior" };
+        writeSqliteCleanCloseSeal(agentPath, "prior", fs.statSync(agentPath, { bigint: true }), {
+          ...seal,
+          identity,
+        });
+      } else {
+        // No seal: the prior process did not close cleanly.
+        fs.unlinkSync(`${agentPath}.seal`);
+      }
+      const log = { info: vi.fn(), warn: vi.fn() };
+      const lock = await acquireGatewayLock({
+        env,
+        role: "sqlite-maintenance",
+        allowInTests: true,
+      });
+      try {
+        await expect(lock!.run(() => upgradeStateDirectory({ env, log }))).resolves.toEqual({
+          status: "upgraded",
+        });
+      } finally {
+        await lock?.release();
+      }
+      const expected = source === "sealed" ? { verifiedAt: seal.verifiedAt } : undefined;
+      // Startup's background verifier runs only without this receipt.
+      openOpenClawAgentDatabase(options);
+      expect(readSqliteDatabaseIntegrityVerification(agentPath)).toEqual(expected);
+      closeOpenClawAgentDatabasesForTest();
+      retireSqliteDatabaseAdmissionForPath(agentPath);
+      // The next process reuses the clean-close seal only when the source had one.
+      const restarted = openOpenClawAgentDatabase(options);
+      expect(readSqliteDatabaseIntegrityVerification(agentPath)).toEqual(expected);
+      expect(readSqliteDatabaseCleanCloseRefusal(restarted.db)).toBe(
+        source === "sealed" ? undefined : "no-proof",
+      );
+    },
+  );
 });

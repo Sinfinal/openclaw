@@ -47,6 +47,31 @@ export const quickIntegrityVerificationKey: SqliteDatabaseAdmissionKey<number> =
   name: "sqlite.quick-verification",
 };
 
+/**
+ * A clean-close seal proves these exact bytes passed a full check at `verifiedAt`. A schema
+ * migration may keep that timestamp for the untouched pages; its own step checks what it changes.
+ */
+export function readSqliteCleanCloseFullVerification(location: string): number | undefined {
+  const seal = readSqliteCleanCloseSeal(location, fs.statSync(location, { bigint: true }));
+  if (typeof seal?.facts !== "string") {
+    return undefined;
+  }
+  try {
+    const facts: unknown = JSON.parse(seal.facts);
+    return Array.isArray(facts) &&
+      facts.some(
+        (entry) =>
+          Array.isArray(entry) &&
+          entry[0] === integrityVerificationKey.name &&
+          entry[2] === seal.verifiedAt,
+      )
+      ? seal.verifiedAt
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // Only completed validation facts cross a restart. Row caches and live authority
 // are deliberately excluded; their owners reconstruct them from current state.
 const sealedKeys = new Set([
