@@ -88,6 +88,9 @@ const enCron = {
     },
     actions: {
       runNow: "Run now",
+      enable: "Enable",
+      disable: "Disable",
+      markRead: "Mark as read",
       pauseJob: "Pause: {name}",
       resumeJob: "Resume: {name}",
       clone: "Clone",
